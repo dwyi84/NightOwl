@@ -27,6 +27,14 @@ final class ClamshellManager {
     private var pendingStopWorkItem: DispatchWorkItem?
     private(set) var isClamshellActive = false
 
+    /// Saved built-in panel brightness while the lid is closed. Mirrored to
+    /// UserDefaults so a crash/kill can still restore it on the next launch.
+    private static let brightnessKey = "NightOwlSavedBuiltInBrightness"
+    private var savedBrightness: Float?
+    /// Captured while the lid is open; clamshell can drop the panel from the
+    /// online display list even though its backlight is still lit.
+    private var lastBuiltinDisplayID: CGDirectDisplayID?
+
     /// Checks whether passwordless `pmset -a disablesleep` is configured.
     var isSudoersConfigured: Bool {
         let task = Process()
@@ -71,6 +79,7 @@ final class ClamshellManager {
     @discardableResult
     func enable() -> Bool {
         guard isSudoersConfigured else { return false }
+        lastBuiltinDisplayID = DisplayBrightness.builtinDisplayID()
         guard setDisableSleep(true) else { return false }
 
         startWatchdog()
@@ -89,6 +98,7 @@ final class ClamshellManager {
             _ = setDisableSleep(false)
         }
         stopVirtualDisplay()
+        restoreBuiltInBrightness()
         isClamshellActive = false
     }
 
@@ -164,6 +174,7 @@ final class ClamshellManager {
     private func syncVirtualDisplayForLidState() {
         guard isClamshellActive else {
             stopVirtualDisplay()
+            restoreBuiltInBrightness()
             return
         }
 
@@ -172,19 +183,85 @@ final class ClamshellManager {
             pendingStopWorkItem?.cancel()
             pendingStopWorkItem = nil
             startVirtualDisplay()
-        } else if virtualDisplay != nil && pendingStopWorkItem == nil {
-            // Delay teardown briefly on lid-open so the built-in display finishes
-            // waking before the virtual framebuffer disappears.
-            let work = DispatchWorkItem { [weak self] in
-                guard let self else { return }
-                self.pendingStopWorkItem = nil
-                if !self.isClamshellActive || !self.isLidClosed() || self.hasExternalPhysicalDisplay() {
-                    self.stopVirtualDisplay()
+            dimBuiltInDisplay()
+        } else {
+            if virtualDisplay != nil && pendingStopWorkItem == nil {
+                // Delay teardown briefly on lid-open so the built-in display finishes
+                // waking before the virtual framebuffer disappears.
+                let work = DispatchWorkItem { [weak self] in
+                    guard let self else { return }
+                    self.pendingStopWorkItem = nil
+                    if !self.isClamshellActive || !self.isLidClosed() || self.hasExternalPhysicalDisplay() {
+                        self.stopVirtualDisplay()
+                    }
                 }
+                pendingStopWorkItem = work
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: work)
             }
-            pendingStopWorkItem = work
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: work)
+            restoreBuiltInBrightness()
         }
+    }
+
+    // MARK: - Built-in panel brightness
+
+    /// `disablesleep` keeps the lid-closed panel powered. Drop its backlight to
+    /// zero so there is no light leak, no wasted power and no heat build-up in
+    /// a bag — then return to the user's brightness when the lid opens.
+    private func dimBuiltInDisplay() {
+        guard savedBrightness == nil else { return }
+        guard let display = builtinDisplay(),
+              let current = DisplayBrightness.get(display) else { return }
+        guard current > 0.01 else { return }
+
+        savedBrightness = current
+        UserDefaults.standard.set(Double(current), forKey: Self.brightnessKey)
+        DisplayBrightness.set(display, 0)
+    }
+
+    private func restoreBuiltInBrightness() {
+        guard let target = savedBrightness ?? storedBrightness() else { return }
+        applyBrightness(target)
+        savedBrightness = nil
+        UserDefaults.standard.removeObject(forKey: Self.brightnessKey)
+
+        // Waking the panel can overwrite the value a moment later, so apply it
+        // once more after the lid-open wake settles — unless clamshell is
+        // active again by then.
+        guard let display = builtinDisplay() else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
+            guard let self else { return }
+            if self.isClamshellActive, self.isLidClosed(), !self.hasExternalPhysicalDisplay() {
+                return
+            }
+            DisplayBrightness.set(display, target)
+        }
+    }
+
+    private func applyBrightness(_ value: Float) {
+        if let display = builtinDisplay() {
+            DisplayBrightness.set(display, value)
+        }
+    }
+
+    private func builtinDisplay() -> CGDirectDisplayID? {
+        if let display = DisplayBrightness.builtinDisplayID() {
+            lastBuiltinDisplayID = display
+            return display
+        }
+        return lastBuiltinDisplayID
+    }
+
+    private func storedBrightness() -> Float? {
+        guard let value = UserDefaults.standard.object(forKey: Self.brightnessKey) as? Double else {
+            return nil
+        }
+        return Float(value)
+    }
+
+    /// If a previous run died while the panel was dimmed, bring it back.
+    func restoreBrightnessOnLaunchIfNeeded() {
+        guard storedBrightness() != nil else { return }
+        restoreBuiltInBrightness()
     }
 
     private func isLidClosed() -> Bool {

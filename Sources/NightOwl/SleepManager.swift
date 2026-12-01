@@ -214,6 +214,7 @@ final class SleepManager: ObservableObject {
         applyLaunchAtLogin()
         clamshellAuthorized = clamshell.isSudoersConfigured
         clamshell.restoreOnLaunchIfNeeded()
+        clamshell.restoreBrightnessOnLaunchIfNeeded()
     }
 
     // MARK: Activation

@@ -117,8 +117,12 @@ Pure Swift Package Manager — no Xcode project required:
 
 ```bash
 swift build -c release   # compile
-./build.sh               # build, bundle, sign, launch
+./build.sh               # build, sign, zip, install to ~/Applications, launch
 ```
+
+`build.sh` installs a single copy into `~/Applications`, writes the release
+asset to `dist/NightOwl-<version>.zip`, and unregisters the build-tree bundle so
+the launcher never lists NightOwl twice.
 
 ```
 Sources/NightOwl/
@@ -132,7 +136,7 @@ Sources/NightOwl/
 ### Releasing
 
 1. Bump `UpdaterViewModel.currentVersion` and `Resources/Info.plist` (`CFBundleShortVersionString` / `CFBundleVersion`).
-2. `./build.sh`, then zip the app as `dist/NightOwl-<version>.zip` and publish it on GitHub Releases.
+2. `./build.sh` (it zips `dist/NightOwl-<version>.zip` and installs locally), then publish the zip on GitHub Releases.
 3. Point the Homebrew tap at the new build: `Scripts/update_cask.sh <version>`, then commit/push [dwyi84/homebrew-tap](https://github.com/dwyi84/homebrew-tap).
 
 ## Privacy

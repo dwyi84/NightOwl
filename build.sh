@@ -118,9 +118,41 @@ echo "==> Verifying signature..."
 codesign --verify --strict "$APP" && echo "    signature OK"
 codesign -d --requirements - "$APP" 2>/dev/null | grep -oE 'designated =>.*' || true
 
+# Package the release asset while the in-tree bundle still exists.
+VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist")"
+ZIP="$DIST/$APP_NAME-$VERSION.zip"
+echo "==> Packaging dist/$APP_NAME-$VERSION.zip..."
+rm -f "$ZIP"
+ditto -c -k --sequesterRsrc --keepParent "$APP" "$ZIP"
+
+# Install to ~/Applications (where the Homebrew cask puts it) and remove the
+# build-tree copy. A second NightOwl.app registered with LaunchServices is what
+# makes the launcher show duplicate icons, so keep exactly one bundle on disk.
+INSTALL_DIR="$HOME/Applications"
+INSTALLED="$INSTALL_DIR/$APP_NAME.app"
+LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+
+echo "==> Installing to $INSTALLED..."
+mkdir -p "$INSTALL_DIR"
+if pgrep -x "$APP_NAME" >/dev/null 2>&1; then
+    echo "    quitting the running copy..."
+    pkill -x "$APP_NAME" >/dev/null 2>&1 || true
+    sleep 1
+fi
+rm -rf "$INSTALLED"
+ditto "$APP" "$INSTALLED"
+
+echo "==> Deduplicating launcher entries..."
+# Unregister the build copy before deleting it so LaunchServices forgets it,
+# then force-register the installed bundle as the single canonical location.
+"$LSREGISTER" -u "$APP" >/dev/null 2>&1 || true
+rm -rf "$APP"
+"$LSREGISTER" -f "$INSTALLED" >/dev/null 2>&1 || true
+
 echo "==> Launching $APP_NAME..."
-open "$APP"
+open "$INSTALLED"
 
 echo ""
 echo "NightOwl is running in the menu bar."
 echo "Click the owl to keep your Mac awake; right-click for a quick toggle."
+echo "Release asset: $ZIP"
